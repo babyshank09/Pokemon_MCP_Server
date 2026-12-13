@@ -1,8 +1,10 @@
 import contextlib 
+import os
 import uvicorn
 import json
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from mcp.server.transport_security import TransportSecuritySettings
 from src.pokemon_mcp_server.auth import AuthMiddleware
 from src.pokemon_mcp_server.pokeapi_mcp import mcp as pokeapi_mcp
 from src.pokemon_mcp_server.config import pokeapi_mcp_settings
@@ -35,7 +37,20 @@ async def oauth_prtected_resource_metadata():
     """
     return pokeapi_mcp_settings.SCALEKIT_METADATA_JSON_RESPONSE
 
-pokeapi_mcp_server = pokeapi_mcp.streamable_http_app()
+
+allowed_hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
+render_host = os.getenv("RENDER_EXTERNAL_HOSTNAME")
+if render_host:
+    allowed_hosts += [render_host, f"{render_host}:*"]
+
+pokeapi_mcp_server = pokeapi_mcp.streamable_http_app(
+    transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=allowed_hosts,
+        allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
+        + ([f"https://{render_host}"] if render_host else []),
+    )
+)
 app.mount("/pokeapi", AuthMiddleware(app=pokeapi_mcp_server, settings=pokeapi_mcp_settings, required_scopes=["pokeapi:read"]))
 
 
