@@ -40,7 +40,7 @@ app.mount("/pokeapi", AuthMiddleware(app=pokeapi_mcp_server, settings=pokeapi_mc
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="localhost", port=pokeapi_mcp_settings.PORT,  log_level="debug")
+    uvicorn.run(app, host="0.0.0.0", port=pokeapi_mcp_settings.PORT,  log_level="debug")
 
 
 
