@@ -8,12 +8,25 @@ from mcp.server.transport_security import TransportSecuritySettings
 from src.pokemon_mcp_server.auth import AuthMiddleware
 from src.pokemon_mcp_server.pokeapi_mcp import mcp as pokeapi_mcp
 from src.pokemon_mcp_server.config import pokeapi_mcp_settings
+from src.pokemon_mcp_server import models
+from src.pokemon_mcp_server.database import async_engine
+import logging
+
+
+logger = logging.getLogger(__name__)
 
 
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
+    try:
+        async with async_engine.begin() as conn:
+            await conn.run_sync(models.Base.metadata.create_all)
+    except Exception as e:
+        logger.exception("database unavailable at startup; user activity won't be recorded")
+
     async with pokeapi_mcp.session_manager.run():
         yield
+
 
 app = FastAPI(lifespan=lifespan)
 

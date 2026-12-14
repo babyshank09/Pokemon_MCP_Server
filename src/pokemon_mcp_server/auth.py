@@ -2,13 +2,18 @@ import logging
 import json 
 import asyncio
 import time
-from fastapi import HTTPException, Request 
+from fastapi import HTTPException, Request
 from fastapi.security import HTTPBearer 
 from fastapi.responses import JSONResponse 
 from scalekit import ScalekitClient 
 from scalekit.common.scalekit import TokenValidationOptions 
 from starlette.middleware.base import BaseHTTPMiddleware
 from src.pokemon_mcp_server.config import Settings, pokeapi_mcp_settings
+from src.pokemon_mcp_server.database import AsyncSessionLocal
+from src.pokemon_mcp_server.models import Users
+from sqlalchemy import select
+from sqlalchemy.sql import func
+
 
 
 logging.basicConfig(
@@ -19,16 +24,16 @@ logger = logging.getLogger(__name__)
 
 security = HTTPBearer()
 
-
 scalekit_client = ScalekitClient(
     pokeapi_mcp_settings.SCALEKIT_ENVIRONMENT_URL,
     pokeapi_mcp_settings.SCALEKIT_CLIENT_ID,
     pokeapi_mcp_settings.SCALEKIT_CLIENT_SECRET
-) 
+)
+
+
 
 PROFILE_TTL_SECONDS = 600                              
-profile_cache: dict[str, tuple[float, dict]] = {}       
-
+profile_cache: dict[str, tuple[float, dict]] = {}        
 async def get_user_profile(sub: str) -> dict | None:
     cached = profile_cache.get(sub)
     if cached and time.monotonic() - cached[0] < PROFILE_TTL_SECONDS:
@@ -41,52 +46,100 @@ async def get_user_profile(sub: str) -> dict | None:
         return cached[1] if cached else None               
 
     user = response.user
-    profile = {"id": user.id, "email": user.email, "name": user.user_profile.name}
+    full_name = (user.user_profile.name or "").strip()  
+    name_parts = full_name.split(" ", 1)              
+    first_name = name_parts[0] or "unknown"
+    last_name = name_parts[1].strip() if len(name_parts) > 1 and name_parts[1].strip() else "unknown"
+
+    profile = {
+        "id": user.id, 
+        "email": user.email, 
+        "first_name": first_name,
+        "last_name": last_name,
+        "role": "admin" if user.email == pokeapi_mcp_settings.ADMIN_EMAIL_ID else "user"
+    }
+
     profile_cache[sub] = (time.monotonic(), profile)
     logger.info("fetched profile from Scalekit: %s", profile)  
     return profile
 
 
 
+async def record_user_activity(profile: dict) -> None:
+    async with AsyncSessionLocal() as db:
+        try: 
+            result = await db.execute(select(Users).where(Users.email == profile["email"]))
+            user_model = result.scalar_one_or_none()
+            if user_model:
+                user_model.last_active = func.now()
+            else:
+                user = Users(
+                    email = profile["email"],
+                    first_name = profile["first_name"],
+                    last_name = profile["last_name"],
+                    role = profile["role"]
+                )
+                db.add(user)
+            await db.commit()
+
+        except Exception:
+            logger.exception(f"failed to record user activity; continuing without it")
+
+
+
+    
+
+
 class AuthMiddleware(BaseHTTPMiddleware):
+
     def __init__(self, app, settings: Settings, required_scopes: list[str]):
         super().__init__(app)
         self.settings = settings
         self.required_scopes = required_scopes
 
-    async def dispatch(self, request:Request, call_next):
-        if request.url.path.startswith(".well-known"):
+
+    async def dispatch(self, request: Request, call_next):
+        if request.url.path.startswith("/.well-known/"):
             return await call_next(request)
 
         try:
             auth_header = request.headers.get("Authorization")
             if not auth_header or not auth_header.startswith("Bearer "):
-                raise HTTPException(status_code=401, detail="Missing or Invalid Authorization header")
+                raise HTTPException(status_code=401, detail="Missing or invalid Authorization header")
 
             token = auth_header.split(" ")[1]
+
             request_body = await request.body()
 
             try:
                 request_data = json.loads(request_body.decode("utf-8"))
             except (json.JSONDecodeError, UnicodeDecodeError):
                 request_data = {}
-
+            
             is_tool_call = request_data.get("method") == "tools/call"
 
             validation_options = TokenValidationOptions(
-                issuer = pokeapi_mcp_settings.SCALEKIT_METADATA_JSON_RESPONSE["authorization_servers"][0],
-                audience = pokeapi_mcp_settings.SCALEKIT_AUDIENCE_NAME,
-                required_scopes= self.required_scopes if is_tool_call else None
+                issuer= self.settings.SCALEKIT_METADATA_JSON_RESPONSE["authorization_servers"][0],
+                audience=[self.settings.SCALEKIT_AUDIENCE_NAME],
+                required_scopes=self.required_scopes if is_tool_call else None,   
             )
 
             try:
-                claims = scalekit_client.validate_access_token_and_get_claims(token, validation_options) 
+                claims = await asyncio.to_thread(
+                    scalekit_client.validate_access_token_and_get_claims, 
+                    token, 
+                    validation_options
+                )
+                
             except Exception as e:
                 logger.error("Error validating token: %s", e)
                 raise HTTPException(status_code=401, detail="Invalid or expired token")
+   
+            profile = await get_user_profile(claims["sub"])
+            if profile is None:
+                raise HTTPException(401, "Could not load user profile")
 
-            request.state.user = claims         
-            request.state.profile = await get_user_profile(claims["sub"])
+            await record_user_activity(profile=profile)
 
             return await call_next(request)
 
@@ -99,3 +152,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 }
             )
 
+
+
+
+        
