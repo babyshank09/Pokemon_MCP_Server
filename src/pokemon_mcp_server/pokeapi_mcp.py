@@ -1,4 +1,5 @@
 import logging
+import unicodedata
 from typing import Annotated, Any, Literal
 
 import httpx
@@ -64,9 +65,19 @@ IdOrName = Annotated[
 _cache: dict[str, Any] = {}
 
 
+class NotFoundError(ToolError):
+    """PokéAPI answered 404 for the requested path."""
+
+
 def _normalize(id_or_name: str) -> str:
-    """'Mr. Mime' -> 'mr-mime', "Farfetch'd" -> 'farfetchd', 'Master Ball' -> 'master-ball'."""
+    """'Mr. Mime' -> 'mr-mime', "Farfetch'd" -> 'farfetchd', 'Master Ball' -> 'master-ball',
+    'Nidoran♀' -> 'nidoran-f', 'Flabébé' -> 'flabebe', '025' -> '25'."""
     value = id_or_name.strip().lower()
+    if value.isdigit():
+        return str(int(value))  # the API rejects leading zeros
+    value = value.replace("♀", "-f").replace("♂", "-m")
+    # Strip accents: the API only uses ASCII names.
+    value = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode()
     for ch in ".':":
         value = value.replace(ch, "")
     return "-".join(value.split())
@@ -86,7 +97,7 @@ async def _get(path: str, params: dict[str, Any] | None = None) -> Any:
             raise ToolError(f"Could not reach PokéAPI: {exc}") from exc
 
     if response.status_code == 404:
-        raise ToolError(
+        raise NotFoundError(
             f"Not found: {url}. Check the spelling, or call list_resources to see valid names/ids."
         )
     if response.status_code != 200:
@@ -149,7 +160,23 @@ async def list_resources(
 async def get_pokemon_encounters(id_or_name: IdOrName) -> list[dict[str, Any]]:
     """Get the location areas where a Pokémon can be encountered in the wild,
     with the game versions, methods, levels and chances."""
-    return await _get(f"pokemon/{_normalize(id_or_name)}/encounters")
+    p = await _get_pokemon_record(id_or_name)
+    return await _get(f"pokemon/{p['id']}/encounters")
+
+
+async def _get_pokemon_record(id_or_name: str) -> dict[str, Any]:
+    """Fetch /pokemon, falling back to the species' default form.
+
+    Some species have no Pokémon of the same name (e.g. 'giratina' is
+    'giratina-altered', 'deoxys' is 'deoxys-normal').
+    """
+    key = _normalize(id_or_name)
+    try:
+        return await _get(f"pokemon/{key}")
+    except NotFoundError:
+        species = await _get(f"pokemon-species/{key}")
+        default = next(v for v in species["varieties"] if v["is_default"])
+        return await _get(default["pokemon"]["url"])
 
 
 
@@ -162,7 +189,7 @@ async def get_pokemon(id_or_name: IdOrName) -> dict[str, Any]:
     Combines /pokemon and /pokemon-species and drops the huge move list
     (use get_resource('pokemon', ...) if you need the raw data with moves).
     """
-    p = await _get(f"pokemon/{_normalize(id_or_name)}")
+    p = await _get_pokemon_record(id_or_name)
     s = await _get(p["species"]["url"])
 
     return {
@@ -199,7 +226,9 @@ def _evolution_conditions(details: list[dict[str, Any]]) -> list[dict[str, Any]]
     for d in details:
         cond: dict[str, Any] = {}
         for k, v in d.items():
-            if v in (None, False, "", []):
+            # Not `v in (None, False, ...)`: 0 == False in Python, which would drop real
+            # zero values such as relative_physical_stats=0 (Tyrogue -> Hitmontop).
+            if v is None or v is False or v == "" or v == []:
                 continue
             # Nested resources like {"name": "thunder-stone", "url": ...} -> "thunder-stone"
             cond[k] = v["name"] if isinstance(v, dict) and "name" in v else v
@@ -215,7 +244,12 @@ async def get_evolution_chain(pokemon: IdOrName) -> dict[str, Any]:
     conditions, e.g. {"from": "pikachu", "to": "raichu", "conditions":
     [{"trigger": "use-item", "item": "thunder-stone"}]}.
     """
-    species = await _get(f"pokemon-species/{_normalize(pokemon)}")
+    try:
+        species = await _get(f"pokemon-species/{_normalize(pokemon)}")
+    except NotFoundError:
+        # A form name such as 'giratina-origin' is a Pokémon, not a species.
+        p = await _get(f"pokemon/{_normalize(pokemon)}")
+        species = await _get(p["species"]["url"])
     if not species.get("evolution_chain"):
         raise ToolError(f"{species['name']} has no evolution chain.")
     chain = await _get(species["evolution_chain"]["url"])
