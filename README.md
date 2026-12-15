@@ -4,7 +4,7 @@ OAuth-protected MCP server that gives AI assistants access to Pokémon data: sta
 
 The server wraps the public [PokéAPI](https://pokeapi.co/) in [Model Context Protocol](https://modelcontextprotocol.io/) tools and serves them over streamable HTTP. Every request needs a valid OAuth access token issued by [Scalekit](https://www.scalekit.com/).
 
-**Live endpoint:** `https://pokemon-mcp-server-0ovv.onrender.com/pokeapi/mcp/`
+**Live endpoint:** `https://pokemon-mcp-server-0ovv.onrender.com/pokeapi/mcp/` 
 
 ## Tools
 
