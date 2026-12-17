@@ -13,3 +13,15 @@ class Users(Base):
     last_active = Column(DateTime, onupdate=func.now(), server_default=func.now())
     role = Column(String(50))
 
+
+class Usage(Base):
+    __tablename__ = "usage"
+
+    id = Column(Integer, primary_key=True, index=True)
+    tool_name = Column(String(255), nullable=True)
+    tool_args = Column(String)
+    user_id = Column(Integer, ForeignKey("users.id"),index=True, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+

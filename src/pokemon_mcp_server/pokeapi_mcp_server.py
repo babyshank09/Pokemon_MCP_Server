@@ -18,12 +18,6 @@ logger = logging.getLogger(__name__)
 
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
-    try:
-        async with async_engine.begin() as conn:
-            await conn.run_sync(models.Base.metadata.create_all)
-    except Exception as e:
-        logger.exception("database unavailable at startup; user activity won't be recorded")
-
     async with pokeapi_mcp.session_manager.run():
         yield
 
